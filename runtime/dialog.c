@@ -124,6 +124,12 @@ static void subst(uint8_t *out, const uint8_t *in, int max){
     out[0]=(uint8_t)o;
 }
 
+/* Text layout. A host with real glyph widths and word wrapping provides these;
+ * the defaults here keep the old behaviour (fixed-width text, one line). */
+__attribute__((weak)) int qd_string_width(const uint8_t *p, int len){ (void)p; return qd_text_width(len); }
+__attribute__((weak)) void qd_text_box(const Rect *box, const uint8_t *p, int len){
+    qd_pen_to(box->left, box->top + 10); qd_draw_text(p, len); }
+
 /* ---- controls ---- */
 uint32_t ctl_new(uint32_t owner, const Rect *box, const uint8_t *title,
                  int vis, int value, int min, int max, uint32_t rec){
@@ -149,7 +155,7 @@ void ctl_draw(uint32_t c){
     qd_frame_rect(&r);
     uint8_t t[MAX_TEXT]; pstr_get(t, c+CTL_TITLE, MAX_TEXT);
     if(t[0]){
-        qd_pen_to((r.left+r.right)/2 - qd_text_width(t[0])/2, (r.top+r.bottom)/2 + 4);
+        qd_pen_to((r.left+r.right)/2 - qd_string_width(t+1, t[0])/2, (r.top+r.bottom)/2 + 4);
         qd_draw_text(t+1, t[0]);
     }
     if(m68k_r8(c+CTL_HILITE)==1) qd_invert_rect(&r);   /* pressed */
@@ -310,8 +316,7 @@ void dlg_draw(uint32_t dlgptr){
             /* MRDLG=1: what the dialog actually says. A modal alert with no
              * one to read it is the whole reason a run stops here. */
             if(getenv("MRDLG")) fprintf(stderr, "[dlg] %.*s\n", buf[0], buf+1);
-            qd_pen_to(box.left, box.top + 10);
-            qd_draw_text(buf+1, buf[0]);
+            qd_text_box(&box, buf+1, buf[0]);
         }
     }
     /* The default item wears a heavy outline; one extra frame is close enough. */
