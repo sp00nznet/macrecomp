@@ -9,8 +9,10 @@
 
 #include <stdint.h>
 
+#ifndef QD_W
 #define QD_W 512
 #define QD_H 342
+#endif
 
 void toolbox_init(void);   /* qd_init + heap; call once after M.mem is allocated */
 void res_add(const char *type, int id, const uint8_t *data, int len);  /* register a resource */
