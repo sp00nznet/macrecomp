@@ -199,6 +199,39 @@ void res_add(const char *type, int id, const uint8_t *data, int len){
 }
 void res_use_file(int refnum){ if(refnum) g_curres = refnum; }
 int  res_cur_file(void){ return g_curres; }
+/* ---- changing resources. The host writes the fork; this keeps the table. ---- */
+uint32_t mr_handle_size(uint32_t h);
+static void type4(uint32_t t, char *out);
+static void res_keep(Res *r){             /* what the handle holds becomes the data */
+    if(!r->handle) return;
+    uint32_t n = mr_handle_size(r->handle), p = m68k_r32(r->handle);
+    uint8_t *d = malloc(n ? n : 1);
+    for(uint32_t i = 0; i < n; i++) d[i] = M.mem[p + i];
+    r->data = d; r->len = (int)n;
+}
+static Res *res_of(uint32_t h){ for(int i = 0; i < g_nres; i++) if(h && g_res[i].handle == h && g_res[i].file) return &g_res[i]; return 0; }
+void res_add_handle(int file, uint32_t typelong, int id, uint32_t h, const uint8_t *name, int namelen){
+    char t[5]; type4(typelong, t);
+    uint8_t *nm = namelen ? malloc(namelen) : 0;
+    if(nm) memcpy(nm, name, namelen);
+    res_add_file_named(file, t, id, 0, 0, nm, namelen);
+    if(g_nres && g_res[g_nres-1].file == file){ g_res[g_nres-1].handle = h; res_keep(&g_res[g_nres-1]); }
+}
+int  res_written(uint32_t h){ Res *r = res_of(h); if(!r) return 0; res_keep(r); return r->file; }
+int  res_removed(uint32_t h){ Res *r = res_of(h); if(!r) return 0; int f = r->file; r->file = 0; r->handle = 0; return f; }
+void res_detached(uint32_t h){ Res *r = res_of(h); if(r) r->handle = 0; }
+void res_drop_file(int file){ for(int i = 0; i < g_nres; i++) if(g_res[i].file == file){ g_res[i].file = 0; g_res[i].handle = 0; } }
+int  res_next(int file, int *pos, char type[5], int *id, const uint8_t **data, int *len, const uint8_t **name, int *namelen){
+    while(*pos < g_nres){
+        Res *r = &g_res[(*pos)++];
+        if(r->file != file) continue;
+        int i = 0; for(; i < 4 && r->type[i]; i++) type[i] = r->type[i];
+        for(; i < 4; i++) type[i] = ' ';
+        type[4] = 0; *id = r->id; *data = r->data; *len = r->len; *name = r->name; *namelen = r->namelen;
+        return 1;
+    }
+    return 0;
+}
 static void type4(uint32_t t, char *out){ /* 'PICT' long -> stripped string */
     out[0]=t>>24; out[1]=t>>16; out[2]=t>>8; out[3]=t; out[4]=0;
     int n=4; while(n>0&&out[n-1]==' ') out[--n]=0;
@@ -630,6 +663,8 @@ static void mr_text_probe(const char *tag){
         fprintf(stderr,"\"\n"); }
 }
 
+/* A host may take traps ahead of the 1-bit HAL (return non-zero if handled). */
+int (*mr_trap_hook)(uint16_t raw, uint16_t w);
 static unsigned long g_trapn[4096];
 static void trap_hist(void){
     fprintf(stderr, "[traps] busiest:\n");
@@ -657,6 +692,7 @@ void m68k_trap(uint16_t raw){
             for(int i=0;i<d;i++) fprintf(stderr,"        [%d] %06x\n", i, g_shadow[i]); } }
     { const char *mp=getenv("MRPRESENT"); if(mp){ int iv=atoi(mp); if(iv<=0)iv=300;
         static long p=0; if(++p%iv==0) plat_present(); } }
+    if(mr_trap_hook && mr_trap_hook(raw, w)) return;
     switch(w){
     /* ---- init (mostly no-ops for us) ---- */
     /* InitGraf(globalsPtr). The argument points at the LAST field of QDGlobals
@@ -1963,3 +1999,12 @@ void m68k_trap(uint16_t raw){
      * flags here. */
     if(!(raw & 0x0800)) fl_logic(M.d[0], 2);
 }
+
+/* ---- exports for a host trap hook ---- */
+uint32_t mr_res_get(uint32_t type, int id){ return res_get(type, id); }
+uint32_t mr_new_handle(uint32_t n){ uint32_t p=heap_alloc(n?n:4), h=heap_alloc(4); if(!p||!h) return 0; m68k_w32(h,p); hsz_set(h,n); return h; }
+uint32_t mr_handle_size(uint32_t h){ return hsz_get(h); }
+uint32_t mr_heap_used(void){ return heap_ptr - 0x00800000u; }
+void mr_set_handle(uint32_t h, const uint8_t *data, uint32_t n){
+    uint32_t p=heap_alloc(n?n:4); if(!h||!p) return;
+    memcpy(M.mem+p,data,n); m68k_w32(h,p); hsz_set(h,n); }
