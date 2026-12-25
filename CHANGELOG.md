@@ -209,7 +209,7 @@ All notable changes to this project are documented here. Format follows
 - **A second, unrelated HyperCard title runs.** Everything so far had been
   measured against the one stack set the fixture shipped with, which cannot
   tell "HyperCard works" from "HyperCard works on this disc". `John C. Dvorak`
-  (1990, a sound-button stack from archive.org, nothing to do with the Whole
+  (1990, a sound-button stack, nothing to do with the Whole
   Earth Catalog) opens through File > Open Stack and draws: its border art, its
   text field, and all eight buttons. Clicking the home icon runs the stack's
   own script and opens the Home stack, so scripts in a foreign stack dispatch

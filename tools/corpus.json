@@ -15,9 +15,9 @@
     },
     {
       "name": "HyperCard 2.4.1",
-      "image": "HyperCardBootSystem6.img",
+      "image": "hypercard-2.4.1.img",
       "file": "HyperCard",
-      "source": "archive.org/details/HyperCardBootSystem6",
+      "source": "user-supplied HyperCard boot disk, System 6.0.8",
       "note": "System 6.0.8 boot disk; smallest complete fixture, the CI default if a corpus is present.",
       "baseline": {
         "sites_covered": 4677,
@@ -28,9 +28,9 @@
     },
     {
       "name": "HyperCard 2.4",
-      "image": "HyperCardBootSystem7.img",
+      "image": "hypercard-2.4.img",
       "file": "HyperCard",
-      "source": "archive.org/details/HyperCardBootSystem7",
+      "source": "user-supplied HyperCard boot disk, System 7.0.1",
       "note": "System 7.0.1; the second HyperCard generation.",
       "baseline": null
     },

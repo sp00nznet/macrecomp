@@ -653,7 +653,7 @@ MACRECOMP_CORPUS=/path/to/images python tools/conformance.py
 ```
 === macrecomp conformance (1 measured, 3 skipped) ===
   ok   HyperCard 1.2.2   2452/3166 sites (77%)
-  SKIP HyperCard 2.4.1   HyperCardBootSystem6.img not in corpus dir
+  SKIP HyperCard 2.4.1   hypercard-2.4.1.img not in corpus dir
 ```
 
 The tracked number is **covered call sites**, and a title that drops below its
@@ -668,16 +668,16 @@ failure, so CI without a corpus still exercises the whole harness.
 ### Corpus
 
 Classic-Mac media is not redistributable, so the corpus lives outside the repo
-and the harness fetches or skips with a clear message. All of these are images
-`extract_resources.py` already reads — raw HFS `.img`, DiskCopy 4.2, or a
+and the harness skips a missing one with a clear message. Bring your own disks
+and discs. All of these are images `extract_resources.py` already reads — raw HFS `.img`, DiskCopy 4.2, or a
 partitioned Mac CD:
 
 | Source | Contains | Why |
 |---|---|---|
-| `archive.org/details/HyperCardBootSystem6` (6.4 MB) | System 6.0.8 + HyperCard 2.4.1 | Smallest complete fixture; good CI default. |
-| `archive.org/details/HyperCardBootSystem7` | System 7.0.1 + HyperCard 2.4 | Second HyperCard generation. |
-| `archive.org/details/BMUGHyperCardStacks` (250 MB) | HyperCard 1.2.1 + BMUG PD-ROM stacks | Hundreds of stacks — the breadth corpus. |
-| `archive.org/details/HyperCardVol1`, `…Vol2` | System 7.5.3 + HyperCard 2.4 + stacks | Cross-check against the boot drives. |
+| A HyperCard boot disk (6.4 MB) | System 6.0.8 + HyperCard 2.4.1 | Smallest complete fixture; good CI default. |
+| A HyperCard boot disk, System 7 | System 7.0.1 + HyperCard 2.4 | Second HyperCard generation. |
+| A user-group stack disc (250 MB) | HyperCard 1.2.1 + BMUG PD-ROM stacks | Hundreds of stacks — the breadth corpus. |
+| Two larger hard-disk images | System 7.5.3 + HyperCard 2.4 + stacks | Cross-check against the boot drives. |
 | *The Electronic Whole Earth Catalog* CD (1988) | HyperCard **1.2.2** | The build already measured in the table above — identified, not a new fixture. |
 
 Four HyperCard builds across both major generations, which is what keeps the
