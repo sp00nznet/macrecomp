@@ -195,6 +195,10 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- **`MACRECOMP_HOST`**: a header that supplies the memory accessors and the
+  control-transfer macros (`MR_CALL`, `MR_RTS`, `MR_TRAP`, ...) lifted code uses,
+  so it can run on a Toolbox other than this runtime. Without it nothing changes.
+
 - `MRCHARS=1` prints every glyph with the pen position it landed at and which
   bitmap it went into. Text laid out wrongly and text drawn wrongly are the
   same pixels; the pen tells them apart, and it is what localised the width

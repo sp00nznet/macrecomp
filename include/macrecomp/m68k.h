@@ -12,6 +12,11 @@
 #include <stdint.h>
 #include <string.h>
 
+/* A host that brings its own Toolbox and memory defines MACRECOMP_HOST to the
+ * name of a header, e.g. -DMACRECOMP_HOST='"myhost.h"'. That header supplies
+ * what the two #ifndef MACRECOMP_HOST blocks below do: the memory accessors
+ * m68k_r8..m68k_w32, m68k_fn and the MR_* control-transfer macros. It may
+ * define MR_LOOPTICK as well. */
 typedef struct M68K {
     uint32_t d[8];     /* D0-D7 */
     uint32_t a[8];     /* A0-A7 (a[7] = SP) */
@@ -30,6 +35,7 @@ extern M68K M;
 extern uint32_t g_watch_addr;
 void mr_watch_hit(uint32_t addr, uint32_t val);
 
+#ifndef MACRECOMP_HOST
 /* ---- big-endian memory access (bounds-checked: 24-bit space masked into
  * M.mem; out-of-range reads yield 0 and writes are dropped, so a stray pointer
  * degrades gracefully instead of segfaulting) ---- */
@@ -52,6 +58,9 @@ static inline void m68k_w16(uint32_t a,uint32_t v){ m68k_w8(a,v>>8); m68k_w8(a+1
  * register, a Toolbox trap, or a struct copy. Zero (the default) costs one
  * compare against a global per 32-bit write. */
 static inline void m68k_w32(uint32_t a,uint32_t v){ m68k_w16(a,v>>16); m68k_w16(a+2,v); }
+#else
+#include MACRECOMP_HOST
+#endif
 
 /* ---- sign helpers ---- */
 static inline int32_t sx8 (uint32_t v){ return (int8_t)v; }
@@ -184,7 +193,9 @@ void m68k_trap(uint16_t word);     /* word = the full A-line opcode ($Axxx) */
  * the function, which its prologue turns into a goto. Computed jumps in the
  * original code land mid-function, and a table of function *starts* alone
  * cannot express that. */
+#ifndef MACRECOMP_HOST
 typedef void (*m68k_fn)(uint32_t entry);
+#endif
 void m68k_register(uint32_t start, uint32_t end, m68k_fn fn);  /* [start,end) */
 void m68k_call(uint32_t addr);     /* resolve + invoke (jsr/bsr to a known target) */
 void m68k_jump(uint32_t addr);     /* tail transfer (jmp): no return address pushed */
@@ -200,6 +211,26 @@ void m68k_rts(void);               /* rts: pop the sentinel return address if pr
 void m68k_jt_call(uint32_t a5off); /* call through the A5 jump table (jsr d(a5)) */
 void m68k_jt_jump(uint32_t a5off); /* tail jmp through the A5 jump table */
 void m68k_jt_set(uint32_t a5off, uint32_t addr); /* loader wires a5 offset -> code addr */
+
+/* ---- control transfers, as the lifter writes them ----
+ *
+ * `ret` and `pc` are the guest addresses of the next instruction and of the trap
+ * itself. This runtime tracks returns with its own sentinels and ignores them; a
+ * host may want the real addresses. MR_JUMP, MR_RTS, MR_TRAP_RTS and
+ * MR_ENTRY_MISS leave the function. So must MR_END, which control reaches only after
+ * an instruction that could not be translated. */
+#ifndef MACRECOMP_HOST
+#define MR_FUNC(name)         void name(uint32_t entry)
+#define MR_CALL(to,ret)       m68k_call(to)
+#define MR_JT_CALL(off,ret)   m68k_jt_call(off)
+#define MR_JUMP(to)           do{ m68k_jump(to); return; }while(0)
+#define MR_JT_JUMP(off)       do{ m68k_jt_jump(off); return; }while(0)
+#define MR_RTS()              do{ m68k_rts(); return; }while(0)
+#define MR_TRAP(word,pc)      m68k_trap(word)
+#define MR_TRAP_RTS(word,pc)  do{ m68k_trap(word); m68k_rts(); return; }while(0)
+#define MR_ENTRY_MISS(entry)  do{ m68k_entry_miss(entry); return; }while(0)
+#define MR_END(pc)            return
+#endif
 
 /* trap raised by the lifter for an instruction it could not translate */
 void m68k_unimplemented(const char *what, uint32_t addr);
@@ -229,7 +260,7 @@ void m68k_time_slice(void);        /* refill the counter and advance Ticks */
 void m68k_loop_tick(uint32_t pc);
 #define MR_LOOPTICK(pc) \
     do{ m68k_loop_tick(g_seg_base + (pc)); if(--mr_tickdown <= 0) m68k_time_slice(); }while(0)
-#else
+#elif !defined(MR_LOOPTICK)
 #define MR_LOOPTICK(pc) do{ if(--mr_tickdown <= 0) m68k_time_slice(); }while(0)
 #endif
 

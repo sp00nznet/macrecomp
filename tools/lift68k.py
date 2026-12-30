@@ -164,26 +164,26 @@ def regref(r):    # 'd3'->'M.d[3]', 'a5'->'M.a[5]'
 def indirect_call(tok):
     t=norm_op(tok)
     if (m:=re.fullmatch(r"(-?\$?[0-9a-fA-F]+)\(a5\)",t)):
-        return f"m68k_jt_call(0x{int(m.group(1).replace('$','0x'),0)&0xffff:x}u);"
-    if (m:=re.fullmatch(r"\(a(\d)\)",t)): return f"m68k_call(M.a[{m.group(1)}]);"
+        return f"MR_JT_CALL(0x{int(m.group(1).replace('$','0x'),0)&0xffff:x}u,@RET@);"
+    if (m:=re.fullmatch(r"\(a(\d)\)",t)): return f"MR_CALL(M.a[{m.group(1)}],@RET@);"
     if (m:=re.fullmatch(r"(-?\$?[0-9a-fA-F]+)\(a(\d)\)",t)):
-        d=int(m.group(1).replace("$","0x"),0); n=int(m.group(2)); return f"m68k_call(M.a[{n}]+{d});"
+        d=int(m.group(1).replace("$","0x"),0); n=int(m.group(2)); return f"MR_CALL(M.a[{n}]+{d},@RET@);"
     if (m:=re.fullmatch(r"(-?\$?[0-9a-fA-F]+)\(pc\)",t)):    # pc-relative -> local call
-        return f"m68k_call(g_seg_base+0x{int(m.group(1).replace('$','0x'),0)&0xffffffff:x}u);"
+        return f"MR_CALL(g_seg_base+0x{int(m.group(1).replace('$','0x'),0)&0xffffffff:x}u,@RET@);"
     return None
 
 
 def indirect_jump(tok):
     """A jmp is a tail transfer (goto/tail-call), NOT a subroutine call: it must
-    not push a return address. Mirror indirect_call but with m68k_jump."""
+    not push a return address. Mirror indirect_call but with MR_JUMP."""
     t=norm_op(tok)
     if (m:=re.fullmatch(r"(-?\$?[0-9a-fA-F]+)\(a5\)",t)):
-        return f"m68k_jt_jump(0x{int(m.group(1).replace('$','0x'),0)&0xffff:x}u);"
-    if (m:=re.fullmatch(r"\(a(\d)\)",t)): return f"m68k_jump(M.a[{m.group(1)}]);"
+        return f"MR_JT_JUMP(0x{int(m.group(1).replace('$','0x'),0)&0xffff:x}u);"
+    if (m:=re.fullmatch(r"\(a(\d)\)",t)): return f"MR_JUMP(M.a[{m.group(1)}]);"
     if (m:=re.fullmatch(r"(-?\$?[0-9a-fA-F]+)\(a(\d)\)",t)):
-        d=int(m.group(1).replace("$","0x"),0); n=int(m.group(2)); return f"m68k_jump(M.a[{n}]+{d});"
+        d=int(m.group(1).replace("$","0x"),0); n=int(m.group(2)); return f"MR_JUMP(M.a[{n}]+{d});"
     if (m:=re.fullmatch(r"(-?\$?[0-9a-fA-F]+)\(pc\)",t)):
-        return f"m68k_jump(g_seg_base+0x{int(m.group(1).replace('$','0x'),0)&0xffffffff:x}u);"
+        return f"MR_JUMP(g_seg_base+0x{int(m.group(1).replace('$','0x'),0)&0xffffffff:x}u);"
     # Computed jump (the 68k switch). Lifted for completeness; note that
     # m68k_jump can only resolve a registered function start, so a computed
     # target landing mid-function still fails -- see ROADMAP, entry dispatch.
@@ -191,7 +191,7 @@ def indirect_jump(tok):
         off=int(m.group(1).replace("$","0x"),0)&0xFFFFFFFF
         xr=m.group(2); xn=int(m.group(3)); xl=m.group(4)=="l"
         idx=f"M.{xr}[{xn}]" if xl else f"(int32_t)(int16_t)M.{xr}[{xn}]"
-        return f"m68k_jump(g_seg_base+0x{off:x}u+{idx});"
+        return f"MR_JUMP(g_seg_base+0x{off:x}u+{idx});"
     return None
 
 
@@ -458,12 +458,13 @@ def emit_inner(ins, targets):
         C.extend(b.post)
     elif base in ("jsr","bsr"):
         t=btarget(ops[0])
-        C.append(f"m68k_call(g_seg_base+0x{t:x}u);" if t is not None else (indirect_call(ops[0]) or unimpl(ins)))
+        call=f"MR_CALL(g_seg_base+0x{t:x}u,@RET@);" if t is not None else (indirect_call(ops[0]) or unimpl(ins))
+        C.append(call.replace("@RET@",f"g_seg_base+0x{ins.address+ins.size:x}u"))
     elif base=="jmp":
         t=btarget(ops[0])
         if t is not None: C.append(brto(t,ins)); term=True; targets.add(t)
-        else: C.append(indirect_jump(ops[0]) or unimpl(ins)); C.append("return;"); term=True
-    elif base=="rts": C.append("m68k_rts(); return;"); term=True
+        else: C.append(indirect_jump(ops[0]) or unimpl(ins)); C.append(f"MR_END(g_seg_base+0x{ins.address:x}u);"); term=True
+    elif base=="rts": C.append("MR_RTS();"); term=True
     elif base=="nop": C.append(";")
     elif base=="bra": t=btarget(ops[0]); C.append(brto(t,ins)); term=True; targets.add(t)
     elif re.fullmatch(r"b(hi|ls|cc|hs|cs|lo|ne|eq|vc|vs|pl|mi|ge|lt|gt|le)",base):
@@ -648,11 +649,11 @@ def lift_function(code, seg, start, end):
     # addressable from outside.
     boundaries=[it[1].address if it[0]=="ins" else it[1]
                 for it in stream if it[0] in ("ins","trapdata")]
-    name=f"fn_{seg}_{start:04x}"; L=[f"void {name}(uint32_t entry){{"]
+    name=f"fn_{seg}_{start:04x}"; L=[f"MR_FUNC({name}){{"]
     if boundaries:
         L.append("  if(entry) switch(entry-g_seg_base){")
         for b in boundaries: L.append(f"   case 0x{b:x}u: goto L{b:x};")
-        L.append("   default: m68k_entry_miss(entry); return; }")
+        L.append("   default: MR_ENTRY_MISS(entry); }")
     emitted=set(); last_term=True
     for it in stream:
         if it[0]=="dispatch":
@@ -669,7 +670,7 @@ def lift_function(code, seg, start, end):
             STAT["total"]+=1
             if len(b)>=2 and 0xA0<=b[0]<=0xAF:
                 w=(b[0]<<8)|b[1]
-                STAT["traps"]+=1; L.append(f"  m68k_trap(0x{w:04x});")
+                STAT["traps"]+=1; at=f"g_seg_base+0x{addr:x}u"
                 # Auto-pop (bit 10 of a Toolbox trap): the dispatcher returns to
                 # the address on the stack instead of to the instruction after
                 # the trap. The package glue uses it -- it pops its return
@@ -677,8 +678,9 @@ def lift_function(code, seg, start, end):
                 # *is* the return. Without this the lifted code runs on into
                 # whatever follows, which is the next glue entry.
                 if (w & 0xF800) == 0xA800 and (w & 0x0400):
-                    L.append("  m68k_rts(); return;   /* auto-pop trap returns */")
+                    L.append(f"  MR_TRAP_RTS(0x{w:04x},{at});   /* auto-pop trap returns */")
                     last_term=True; continue
+                L.append(f"  MR_TRAP(0x{w:04x},{at});")
             else: L.append(f"  /* data {b.hex()} */")
             last_term=False; continue
         ins=it[1]
@@ -688,9 +690,10 @@ def lift_function(code, seg, start, end):
         L.append(f"  /* {ins.address:04x} {ins.mnemonic} {ins.op_str} */")
         L+= [f"  {s}" for s in stmts]
     if not last_term and end < len(code):
-        L.append(f"  m68k_jump(g_seg_base+0x{end:x}u); return; /* fall-through */")
+        L.append(f"  MR_JUMP(g_seg_base+0x{end:x}u); /* fall-through */")
     for t in sorted(targets - emitted):
-        L.append(f" L{t:x}: m68k_jump(g_seg_base+0x{t:x}u); return;")
+        L.append(f" L{t:x}: MR_JUMP(g_seg_base+0x{t:x}u);")
+    L.append(f"  MR_END(g_seg_base+0x{end:x}u);")
     L.append("}")
     return name,"\n".join(L),start,end
 
