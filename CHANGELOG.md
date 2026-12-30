@@ -195,6 +195,10 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 
+- **`lift68k.py --hooks FILE`** calls a C function before the instruction at a
+  given address, with `M` live: a way to observe or extend a program without
+  editing generated code.
+
 - `MRCHARS=1` prints every glyph with the pen position it landed at and which
   bitmap it went into. Text laid out wrongly and text drawn wrongly are the
   same pixels; the pen tells them apart, and it is what localised the width
