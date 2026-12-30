@@ -90,7 +90,11 @@ def parse(tok,sz):
     if (m:=re.fullmatch(r"(-?\$?[0-9a-fA-F]+)\(pc\)",t)):
         off=int(m.group(1).replace("$","0x"),0)&0xFFFFFFFF; return mem(f"(g_seg_base+0x{off:x}u)",sz)
     if (m:=re.fullmatch(r"\$?([0-9a-fA-F]+)\.(w|l)",t)):
-        return mem(f"0x{int(m.group(1),16):x}u",sz)
+        v=int(m.group(1),16)
+        # The word form is sign-extended. `pea $ffff8000.w` is how a compiler
+        # pushes a small negative long, and it is written $8000.w.
+        if m.group(2)=="w" and v&0x8000: v|=0xFFFF0000
+        return mem(f"0x{v:x}u",sz)
     return None
 
 
@@ -234,7 +238,16 @@ def emit_inner(ins, targets):
         if not a or not b: return None
         C.extend(a.pre); C.extend(b.pre); return a,b
 
-    if base in ("move",):
+    if base in ("move",) and any(o.strip() in ("sr","ccr") for o in ops):
+        # Seen from a program that only masks interrupts around a list update:
+        # the condition codes are real, the rest of SR reads as supervisor mode.
+        if ops[1].strip() in ("sr","ccr"):
+            a=P(ops[0],2)
+            if a: C.extend(a.pre); C.append(f"m68k_set_ccr({a.r});"); C.extend(a.post)
+            else: C.append(unimpl(ins))
+        else:
+            b=P(ops[1],2); C.extend(b.pre); C.append(b.w("(m68k_ccr()|0x2000u)")); C.extend(b.post)
+    elif base in ("move",):
         # Operand order matters when both operands touch the same address
         # register. The 68000 fetches the source -- applying its postincrement
         # -- and only then computes the destination address. The Pascal epilogue
@@ -280,7 +293,8 @@ def emit_inner(ins, targets):
         a=P(ops[0]); n=P(ops[1],4).areg
         C.append(f"M.a[{n}]={a.addr};" if a and a.addr is not None and n is not None else unimpl(ins))
     elif base=="pea":
-        a=P(ops[0]); C.append(f"SP-=4; m68k_w32(SP,{a.addr});" if a and a.addr is not None else unimpl(ins))
+        # The address comes first: `pea $c(a7)` means A7 before the push.
+        a=P(ops[0]); C.append(f"{{ uint32_t _r={a.addr}; SP-=4; m68k_w32(SP,_r); }}" if a and a.addr is not None else unimpl(ins))
     elif base=="clr":
         b=P(ops[0]); C.extend(b.pre); C.append(b.w("0")); C.append(f"fl_logic(0,{sz});"); C.extend(b.post)
     elif base=="tst":
@@ -397,6 +411,15 @@ def emit_inner(ins, targets):
                         C.append(f"  m68k_w{sz*8}(_ea+{off}u,{regref(r)});")
                 C.append("}")
             else: C.append(unimpl(ins))
+    elif base=="movep":
+        # Every other byte, the way 8-bit peripherals sit on a 16-bit bus.
+        load=re.fullmatch(r"\s*d\d\s*",ops[1]) is not None
+        m=P(ops[0] if load else ops[1]); n=dnum(ops[1] if load else ops[0])
+        if m and m.addr is not None:
+            at=[f"m68k_r8({m.addr}+{2*i})" for i in range(sz)]
+            if load: C.append(f"{'SET_DW' if sz==2 else 'SET_DL'}({n},"+"|".join(f"({r}<<{8*(sz-1-i)})" for i,r in enumerate(at))+");")
+            else: C+=[f"m68k_w8({m.addr}+{2*i},M.d[{n}]>>{8*(sz-1-i)});" for i in range(sz)]
+        else: C.append(unimpl(ins))
     elif base in ("addx","subx"):
         # Register and predecrement-memory forms both exist; the flags come from
         # fl_addx / fl_subx, whose Z is sticky.
@@ -438,17 +461,20 @@ def emit_inner(ins, targets):
         C.extend(a.pre)
         if base=="divs":
             C.append(f"{{ int16_t _s=(int16_t)({a.r}); if(_s){{ int32_t _dd=(int32_t)M.d[{n}];"
-                     f" uint32_t _q=(uint32_t)(_dd/_s), _r=(uint32_t)(_dd%_s);"
-                     f" SET_DL({n},((_r&0xffff)<<16)|(_q&0xffff)); fl_logic(_q,2); }} }}")
+                     f" uint32_t _q=(uint32_t)((int64_t)_dd/_s), _r=(uint32_t)((int64_t)_dd%_s);"
+                     f" if((int32_t)_q!=(int16_t)_q){{ M.v=1; M.c=0; }} else {{"
+                     f" SET_DL({n},((_r&0xffff)<<16)|(_q&0xffff)); fl_logic(_q,2); }} }} }}")
         else:
             C.append(f"{{ uint16_t _s=(uint16_t)({a.r}); if(_s){{ uint32_t _dd=M.d[{n}];"
                      f" uint32_t _q=_dd/_s, _r=_dd%_s;"
-                     f" SET_DL({n},((_r&0xffff)<<16)|(_q&0xffff)); fl_logic(_q,2); }} }}")
+                     f" if(_q>0xffff){{ M.v=1; M.c=0; }} else {{"      # overflow leaves Dn alone
+                     f" SET_DL({n},((_r&0xffff)<<16)|(_q&0xffff)); fl_logic(_q,2); }} }} }}")
         C.extend(a.post)
     elif base in ("btst","bset","bclr","bchg"):
-        a=P(ops[0]); b=P(ops[1] if len(ops)>1 else ops[0])
+        a=P(ops[0])
         onreg = re.fullmatch(r"\s*d\d\s*",(ops[1] if len(ops)>1 else "")) is not None
         modw = 32 if onreg else 8
+        b=parse(ops[1] if len(ops)>1 else ops[0], 4 if onreg else 1)   # 32 bits of a register, or one byte
         bit = f"({a.r}%{modw})" if a.imm is None else f"{a.imm%modw}"
         C.extend(b.pre)
         C.append(f"M.z=(({b.r}>>{bit})&1)==0;")

@@ -8,6 +8,13 @@ All notable changes to this project are documented here. Format follows
 
 ### Fixed
 
+- **Six instructions gave wrong results**, found by comparing each one with an
+  emulated 68040: `pea d(a7)` computed its address after the push; `<address>.w`
+  was not sign-extended (`pea $8000.w`); `lsl`/`lsr`/`asr` by a register count of
+  32 or more; `divu`/`divs` wrote the register when the quotient overflowed;
+  `btst dn,<mem>` read a longword. `movep` and moves to and from `sr`/`ccr` are
+  now translated.
+
 - **`find_entries.py` could not see a byte-indexed computed jump.** It read
   every `jmp d(pc,Dn.w)` table as 16-bit offsets, which finds nothing when the
   arms are named by single bytes -- the Duff's-device form, where
@@ -194,6 +201,10 @@ All notable changes to this project are documented here. Format follows
   now checks the auto-pop bit in the raw trap word.
 
 ### Added
+
+- **`tools/fuzz_insns.py`** runs every distinct instruction of a title from
+  random registers, flags and memory, as lifted C and in Unicorn, and compares
+  registers, condition codes and memory.
 
 - `MRCHARS=1` prints every glyph with the pen position it landed at and which
   bitmap it went into. Text laid out wrongly and text drawn wrongly are the
