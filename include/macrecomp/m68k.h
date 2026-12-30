@@ -89,6 +89,12 @@ static inline void fl_cmp(uint32_t s,uint32_t d,uint32_t r,int sz){ /* like sub 
     int savex=M.x; fl_sub(s,d,r,sz); M.x=savex;
 }
 
+/* ---- the condition codes as a register: X N Z V C from bit 4 down ---- */
+static inline uint32_t m68k_ccr(void){ return (uint32_t)(M.x<<4|M.n<<3|M.z<<2|M.v<<1|M.c); }
+static inline void m68k_set_ccr(uint32_t v){
+    M.x=(v>>4)&1; M.n=(v>>3)&1; M.z=(v>>2)&1; M.v=(v>>1)&1; M.c=v&1;
+}
+
 /* ---- multi-precision arithmetic (the X flag) ----
  * addx/subx/negx carry the X flag in and out, and their Z is **sticky**: it is
  * cleared by a non-zero result and otherwise left alone, so a multi-word add
@@ -112,12 +118,14 @@ static inline void fl_subx(uint32_t s,uint32_t d,uint32_t r,int sz){ /* d - s - 
 /* ---- shifts (flag-setting) ---- */
 static inline uint32_t m68k_lsl(uint32_t v,int c,int sz){
     uint32_t m=szmask(sz); v&=m;
-    if(c){ M.c=M.x=(v>>(sz*8-c))&1; v=(v<<c)&m; } else M.c=0;
+    int w=sz*8;                 /* a count from a register goes up to 63 */
+    if(c){ M.c=M.x=c<=w?(v>>(w-c))&1:0; v=c<w?(v<<c)&m:0; } else M.c=0;
     M.n=(v&msb(sz))!=0; M.z=(v==0); M.v=0; return v;
 }
 static inline uint32_t m68k_lsr(uint32_t v,int c,int sz){
     uint32_t m=szmask(sz); v&=m;
-    if(c){ M.c=M.x=(v>>(c-1))&1; v=(v>>c)&m; } else M.c=0;
+    int w=sz*8;
+    if(c){ M.c=M.x=c<=w?(v>>(c-1))&1:0; v=c<w?v>>c:0; } else M.c=0;
     M.n=(v&msb(sz))!=0; M.z=(v==0); M.v=0; return v;
 }
 /* ASL's V is set if the sign bit changed at ANY point during the shift, not
@@ -136,7 +144,7 @@ static inline uint32_t m68k_asl(uint32_t v,int c,int sz){
 }
 static inline uint32_t m68k_asr(uint32_t v,int c,int sz){
     uint32_t m=szmask(sz),mb=msb(sz); v&=m; uint32_t sign=v&mb;
-    if(c){ M.c=M.x=(v>>(c-1))&1; for(int i=0;i<c;i++) v=(v>>1)|sign; v&=m; } else M.c=0;
+    if(c){ for(int i=0;i<c;i++){ M.c=M.x=v&1; v=(v>>1)|sign; } } else M.c=0;
     M.n=(v&mb)!=0; M.z=(v==0); M.v=0; return v;
 }
 /* ---- rotates ----

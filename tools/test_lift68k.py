@@ -37,6 +37,50 @@ RTS = b"\x4e\x75"
 
 CASES = [
     dict(
+        # An argument that points at an earlier argument. Pushing first and
+        # computing afterwards is four bytes out.
+        name="pea $c(a7) uses A7 from before the push",
+        code=bytes.fromhex("486f000c") + bytes.fromhex("205f") + RTS,   # pea ; movea.l (a7)+,a0
+        setup="M.a[1]=SP;",
+        checks=[("M.a[0]-M.a[1]", 0x08)],      # less the return address of the call itself
+    ),
+    dict(
+        name="pea $8000.w sign-extends the address",
+        code=bytes.fromhex("48788000") + bytes.fromhex("205f") + RTS,
+        setup="",
+        checks=[("M.a[0]", 0xFFFF8000)],
+    ),
+    dict(
+        name="lsl.l by a register count of 32 gives 0 and the last bit in C",
+        code=bytes.fromhex("e3a8") + RTS,                              # lsl.l d1,d0
+        setup="M.d[0]=0x80000001; M.d[1]=32;",
+        checks=[("M.d[0]", 0), ("M.c", 1), ("M.z", 1)],
+    ),
+    dict(
+        name="asr.l by more than 32 keeps the sign in C and X",
+        code=bytes.fromhex("e2a0") + RTS,                              # asr.l d1,d0
+        setup="M.d[0]=0x80000000; M.d[1]=40;",
+        checks=[("M.d[0]", 0xFFFFFFFF), ("M.c", 1), ("M.x", 1)],
+    ),
+    dict(
+        name="divu.w leaves the register alone when the quotient overflows",
+        code=bytes.fromhex("80c1") + RTS,                              # divu.w d1,d0
+        setup="M.d[0]=0xFFFFFFFF; M.d[1]=2;",
+        checks=[("M.d[0]", 0xFFFFFFFF), ("M.v", 1)],
+    ),
+    dict(
+        name="btst dn,<mem> tests a byte",
+        code=bytes.fromhex("0313") + RTS,                              # btst d1,(a3)
+        setup="M.a[3]=0x1000; m68k_w32(0x1000,0x01000000); M.d[1]=8;",
+        checks=[("M.z", 0)],
+    ),
+    dict(
+        name="move ccr round trip through the stack",
+        code=bytes.fromhex("40e7") + bytes.fromhex("7000") + bytes.fromhex("46df") + RTS,
+        setup="M.x=1; M.n=1; M.z=0; M.v=0; M.c=1;",                    # move sr,-(a7); moveq #0,d0; move (a7)+,sr
+        checks=[("m68k_ccr()", 0x19)],
+    ),
+    dict(
         # A counted loop ends with `addq.w #1,<mem>` and `bvs` to leave on
         # overflow. Setting V for an ordinary increment cuts the loop short --
         # HyperCard decodes a 342-row bitmap with exactly this shape.
