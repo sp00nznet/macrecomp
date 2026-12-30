@@ -30,6 +30,11 @@ extern M68K M;
 extern uint32_t g_watch_addr;
 void mr_watch_hit(uint32_t addr, uint32_t val);
 
+/* What a self-relocating program adds to the longwords in its relocation tables
+ * (tools/selfreloc.py): A5 at start-up, and where the CODE 1 resource was loaded,
+ * header included. The loader sets both before any lifted code runs. */
+extern uint32_t m68k_a5_base, m68k_code1_base;
+
 /* ---- big-endian memory access (bounds-checked: 24-bit space masked into
  * M.mem; out-of-range reads yield 0 and writes are dropped, so a stray pointer
  * degrades gracefully instead of segfaulting) ---- */

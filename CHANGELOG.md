@@ -8,6 +8,10 @@ All notable changes to this project are documented here. Format follows
 
 ### Fixed
 
+- **MacsBug names and switch tables are stepped over** when looking for function
+  starts. Read as code they yield branches whose targets cut real functions in
+  pieces.
+
 - **`find_entries.py` could not see a byte-indexed computed jump.** It read
   every `jmp d(pc,Dn.w)` table as 16-bit offsets, which finds nothing when the
   arms are named by single bytes -- the Duff's-device form, where
@@ -194,6 +198,11 @@ All notable changes to this project are documented here. Format follows
   now checks the auto-pop bit in the raw trap word.
 
 ### Added
+
+- **`tools/selfreloc.py`**, for programs whose CODE 0 holds one jump-table entry
+  and whose start-up code unpacks DATA 0 and relocates the segments. It finds the
+  whole jump table and every relocated longword without running anything;
+  `lift68k.py --relocs` uses them, so `jsr <address>` resolves.
 
 - `MRCHARS=1` prints every glyph with the pen position it landed at and which
   bitmap it went into. Text laid out wrongly and text drawn wrongly are the
