@@ -23,6 +23,8 @@ typedef struct { uint32_t start, end; m68k_fn fn; } Range;
 static Range rng[FT_CAP];
 static int n_rng = 0, rng_sorted = 0;
 
+uint32_t m68k_a5_base, m68k_code1_base;
+
 void m68k_register(uint32_t addr, uint32_t end, m68k_fn fn) {
     uint32_t h = (addr * 2654435761u) % FT_CAP;
     for (uint32_t i = 0; i < FT_CAP; i++) {

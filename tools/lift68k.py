@@ -26,6 +26,10 @@ CC = {"ra":"1","t":"1","f":"0","hi":"(!M.c&&!M.z)","ls":"(M.c||M.z)","cc":"(!M.c
       "vs":"(M.v)","pl":"(!M.n)","mi":"(M.n)","ge":"(M.n==M.v)","lt":"(M.n!=M.v)",
       "gt":"(!M.z&&M.n==M.v)","le":"(M.z||M.n!=M.v)"}
 SZ = {"b":1,"w":2,"l":4}
+# Longwords the program's loader adds a base to: offset -> C name of the base
+# (--relocs, from selfreloc.py). The value in the file is an offset from it.
+RELOCS = {}
+RELOC_BASE = {"self":"g_seg_base", "code1":"m68k_code1_base", "a5":"m68k_a5_base"}
 
 
 def size_of(mn):
@@ -53,6 +57,9 @@ def norm_op(tok):
 
 def parse(tok,sz):
     t=norm_op(tok)
+    if (m:=re.fullmatch(r"@(\w+)\+(0x[0-9a-f]+)(#?)",t)):       # relocated; see relocated_ops
+        v=f"({m.group(1)}+{m.group(2)}u)"
+        return Op(r=v) if m.group(3) else mem(v,sz)
     if (m:=re.fullmatch(r"d(\d)",t)):
         n=int(m.group(1))
         r = f"M.d[{n}]" if sz==4 else f"(uint{sz*8}_t)M.d[{n}]"
@@ -122,6 +129,28 @@ def not_68000(code, start, probe=16, window=96):
     return False
 
 
+def relocated_ops(ins, ops):
+    """Rewrite the operands whose longword the loader relocates as "@base+0xNN"
+    (an address), or "@base+0xNN#" (an immediate).
+
+    Only `<address>.l` and a longword immediate can hold one. With two of them
+    the source comes first in the instruction, straight after the opcode."""
+    at=[o for o in range(ins.address+2, ins.address+ins.size-3, 2) if o in RELOCS]
+    if not at: return ops
+    long=[i for i,t in enumerate(ops) if re.fullmatch(r"\$[0-9a-fA-F]+\.l",t.strip())
+          or (t.strip().startswith("#") and ins.mnemonic.endswith((".l","movea.l")))]
+    if len(long)==1: where={o:long[0] for o in at}
+    elif len(long)==2: where={o:long[0] if o==ins.address+2 else long[1] for o in at}
+    else: where={}
+    if len(at)>len(long): raise ValueError("relocated longword in no operand")
+    ops=list(ops)
+    for o,i in where.items():
+        v=int.from_bytes(ins.bytes[o-ins.address:o-ins.address+4],"big")
+        if RELOCS[o]=="g_seg_base": v=(v-4)&0xFFFFFFFF    # counts the 4-byte header; g_seg_base does not
+        ops[i]=f"@{RELOCS[o]}+0x{v:x}"+("#" if ops[i].strip().startswith("#") else "")
+    return ops
+
+
 def ops_of(ins):
     out,depth,cur="",0,""
     res=[]
@@ -131,7 +160,7 @@ def ops_of(ins):
         if ch==',' and depth==0: res.append(cur); cur=""
         else: cur+=ch
     if cur.strip(): res.append(cur)
-    return res
+    return relocated_ops(ins,res) if RELOCS else res
 
 
 def unimpl(ins):
@@ -170,6 +199,8 @@ def indirect_call(tok):
         d=int(m.group(1).replace("$","0x"),0); n=int(m.group(2)); return f"m68k_call(M.a[{n}]+{d});"
     if (m:=re.fullmatch(r"(-?\$?[0-9a-fA-F]+)\(pc\)",t)):    # pc-relative -> local call
         return f"m68k_call(g_seg_base+0x{int(m.group(1).replace('$','0x'),0)&0xffffffff:x}u);"
+    o=parse(t,4)
+    if o and o.addr is not None: return f"m68k_call({o.addr});"
     return None
 
 
@@ -184,9 +215,15 @@ def indirect_jump(tok):
         d=int(m.group(1).replace("$","0x"),0); n=int(m.group(2)); return f"m68k_jump(M.a[{n}]+{d});"
     if (m:=re.fullmatch(r"(-?\$?[0-9a-fA-F]+)\(pc\)",t)):
         return f"m68k_jump(g_seg_base+0x{int(m.group(1).replace('$','0x'),0)&0xffffffff:x}u);"
+    if (m:=re.fullmatch(r"(-?\$?[0-9a-fA-F]+)?\(a(\d),(d|a)(\d)\.(w|l)\)",t)):   # jmp d(An,Xn): MPW's %A5Init and glue
+        d=int((m.group(1) or "0").replace("$","0x"),0); n=int(m.group(2))
+        xr=m.group(3); xn=int(m.group(4)); xl=m.group(5)=="l"
+        idx=f"M.{xr}[{xn}]" if xl else f"(int32_t)(int16_t)M.{xr}[{xn}]"
+        return f"m68k_jump(M.a[{n}]+{d}+{idx});"
     # Computed jump (the 68k switch). Lifted for completeness; note that
     # m68k_jump can only resolve a registered function start, so a computed
     # target landing mid-function still fails -- see ROADMAP, entry dispatch.
+    if (m:=re.fullmatch(r"@(\w+)\+(0x[0-9a-f]+)",t)): return f"m68k_jump({m.group(1)}+{m.group(2)}u);"
     if (m:=re.fullmatch(r"(-?\$?[0-9a-fA-F]+)\(pc,(d|a)(\d)\.(w|l)\)",t)):
         off=int(m.group(1).replace("$","0x"),0)&0xFFFFFFFF
         xr=m.group(2); xn=int(m.group(3)); xl=m.group(4)=="l"
@@ -428,6 +465,8 @@ def emit_inner(ins, targets):
         elif len(ops)==2:                                 # Dm,Dn (count in Dm mod 64)
             m2=dnum(ops[0]); n=dnum(ops[1]); wf={1:"SET_DB",2:"SET_DW",4:"SET_DL"}[sz]; rf={1:"DB",2:"DW",4:"DL"}[sz]
             C.append(f"{wf}({n},{fn}({rf}({n}),M.d[{m2}]&63,{sz}));")
+        elif len(ops)==1:
+            b=P(ops[0],2); C.extend(b.pre); C.append(f"{{ uint32_t _r={fn}({b.r},1,2); {b.w('_r')} }}"); C.extend(b.post)
         else: C.append(unimpl(ins))
     elif base in ("divu","divs"):
         # Same rule as mul: the divisor is an effective address and its
@@ -449,6 +488,7 @@ def emit_inner(ins, targets):
         a=P(ops[0]); b=P(ops[1] if len(ops)>1 else ops[0])
         onreg = re.fullmatch(r"\s*d\d\s*",(ops[1] if len(ops)>1 else "")) is not None
         modw = 32 if onreg else 8
+        if onreg: b=parse(ops[1],4)     # a data register is tested/changed as 32 bits
         bit = f"({a.r}%{modw})" if a.imm is None else f"{a.imm%modw}"
         C.extend(b.pre)
         C.append(f"M.z=(({b.r}>>{bit})&1)==0;")
@@ -560,6 +600,44 @@ def odd_branch_target(ins):
     return bool(m) and (int(m.group(1), 16) & 1)
 
 
+SWITCH_TABLES = {}          # table offset -> (end of table, case offsets)
+
+def switch_tables(code):
+    """The MPW switch: `move.w T(pc,Dn.w),Dn` / `jmp B(pc,Dn.w)`, the table of
+    word offsets from B sitting right after the jmp. Found from the bytes over
+    the whole segment, since the table must be known before function starts are
+    chosen: decoded as instructions it swallows the first case, and junk that
+    looks like a branch can put a start inside it. The table ends where the
+    first case it points at begins."""
+    found = {}
+    word = lambda at: int.from_bytes(code[at:at+2], "big")
+    for at in range(0, len(code) - 9, 2):
+        op = word(at)
+        if op & 0xF1FF != 0x303B or word(at+4) != 0x4EFB: continue
+        reg, src, jmp = op >> 9 & 7, word(at+2), word(at+6)
+        if src >> 8 != reg << 4 or jmp >> 8 != reg << 4: continue
+        s8 = lambda v: (v & 0xFF) - 256 if v & 0x80 else v & 0xFF
+        tab, base = at + 2 + s8(src), at + 6 + s8(jmp)
+        if tab != at + 8: continue
+        p, stop, targets = tab, len(code), []
+        while p + 1 < stop and len(targets) < 512:
+            t = base + int.from_bytes(code[p:p+2], "big", signed=True)
+            if t & 1 or not 0 <= t < len(code): break
+            targets.append(t); p += 2
+            if t >= tab + 2: stop = min(stop, t)
+        if targets: found[tab] = (p, targets)
+    # The Gestalt glue Apple's libraries link in looks a selector up in a table
+    # of (selector, offset from the table) longs ending in a zero selector, then
+    # does `lea table(pc),a1` / `adda.l (a0),a1` / `jmp (a1)`.
+    for m in re.finditer(rb"\xb2\x98\x67\x06\x4a\x98\x67.\x60\xf6\x43\xfa(..)\xd3\xd0\x4e\xd1", code, re.S):
+        tab = m.start(1) + int.from_bytes(m.group(1), "big", signed=True)
+        p, targets = tab, []
+        while 0 <= p <= len(code) - 8 and code[p:p+4] != b"\0\0\0\0":
+            targets.append(tab + int.from_bytes(code[p+4:p+8], "big")); p += 8
+        if targets and all(p + 8 <= t < len(code) and not t & 1 for t in targets): found[tab] = (p + 8, targets)
+    return found
+
+
 def decode_stream(code, start, end, resync):
     """Linear decode of [start,end), re-synchronised at known branch targets.
 
@@ -575,6 +653,11 @@ def decode_stream(code, start, end, resync):
     recorded as data and the decode resumes there."""
     stream=[]; pc=start
     while pc<end:
+        if pc in SYMBOLS:
+            stream.append(("symbol",pc)); pc=SYMBOLS[pc]; continue
+        if pc in SWITCH_TABLES:
+            stop,targets=SWITCH_TABLES[pc]
+            stream.append(("table",pc,targets)); pc=stop; continue
         ins=disasm_one(code,pc)
         if ins is None or ins.address!=pc:
             stream.append(("trapdata",pc,bytes(code[pc:pc+2]))); pc+=2; continue
@@ -614,6 +697,7 @@ def _targets_of(stream):
         elif it[0]=="dispatch":
             for _,h in it[2]: t.add(h)
             if it[4] is not None: t.add(it[4])
+        elif it[0]=="table": t.update(it[2])
     STAT.clear(); STAT.update(saved)
     return t
 
@@ -655,6 +739,9 @@ def lift_function(code, seg, start, end):
         L.append("   default: m68k_entry_miss(entry); return; }")
     emitted=set(); last_term=True
     for it in stream:
+        if it[0]=="symbol": continue
+        if it[0]=="table":
+            L.append(f"  /* {it[1]:04x} switch table: {len(it[2])} cases */"); continue
         if it[0]=="dispatch":
             _,addr,entries,tend,defh,kind=it
             selexpr = "(int32_t)DL(0)" if kind=="long" else "(int16_t)DW(0)"
@@ -707,6 +794,48 @@ def looks_like_prologue(code, off):
     return 0x4E50 <= w <= 0x4E57 or w == 0x48E7
 
 
+SYMBOLS = {}                # symbol offset -> offset past it, for the segment being lifted
+
+def symbol_spans(code):
+    """{begin: end} of the MacsBug symbols MPW and CodeWarrior leave after a
+    routine's rts / jmp (a0): a length byte with the high bit set, the name, pad,
+    then a word counting constant bytes. A linear decode reads them as code and
+    drifts, so the routine that follows looks mid-instruction."""
+    ok=set(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_%.@ ")
+    out={}
+    for p in range(0, len(code)-4, 2):
+        w=code[p:p+2]
+        if w in (b"Nu", b"N\xd0"): q=p+2
+        elif w==b"Nt": q=p+4
+        else: continue
+        if q+2>=len(code) or not 0x80<=code[q]<=0x9f: continue
+        n=code[q]&0x7f; at=q+1
+        if n==0: n=code[at]; at+=1
+        name=code[at:at+n]
+        if n<2 or len(name)!=n or any(c not in ok for c in name): continue
+        end=at+n; end+=end&1
+        if end+2>len(code): continue
+        end+=2+int.from_bytes(code[end:end+2],"big"); end+=end&1
+        if end<=len(code): out[q]=end
+    return out
+
+
+def after_names(code):
+    """Offsets just past each symbol: where the next routine starts."""
+    return set(symbol_spans(code).values())
+
+
+def sweep(code):
+    """Every instruction of the segment in order, stepping over symbols and
+    switch tables. Read as code they yield junk calls and branches, whose
+    targets then cut real routines in pieces."""
+    skip=sorted([*SYMBOLS.items(), *((t,stop) for t,(stop,_) in SWITCH_TABLES.items())])
+    pc=0
+    for begin,end in skip+[(len(code),len(code))]:
+        if begin>pc: yield from md.disasm(code[pc:begin], pc)
+        pc=max(pc,end)
+
+
 def confirm_starts(code, offs, trusted):
     """Drop candidate starts that do not land on an instruction boundary.
 
@@ -749,14 +878,27 @@ def main():
     ap.add_argument("segfile"); ap.add_argument("--seg",type=int,required=True)
     ap.add_argument("--jt",required=True); ap.add_argument("-o","--out",default="src/gen")
     ap.add_argument("--entry",default="",help="extra function offsets, comma-sep hex (e.g. 0x3838)")
+    ap.add_argument("--relocs",help="relocs.json from selfreloc.py: longwords the program relocates as it starts")
     a=ap.parse_args(); os.makedirs(a.out,exist_ok=True)
     raw=open(a.segfile,"rb").read(); code=raw[4:]     # skip 4-byte seg header
     jt=json.load(open(a.jt))
+    in_table=lambda x: any(t-4 <= x < stop for t,(stop,_) in SWITCH_TABLES.items())   # and its jmp
+    called=set()                                           # known from relocated jsr / jmp
+    if a.relocs:
+        rl=json.load(open(a.relocs))
+        RELOCS.update({int(o,16):RELOC_BASE[b] for o,b in rl["relocs"].get(str(a.seg),{}).items()})
+        called|=set(rl["calls"].get(str(a.seg),[]))
+        code=code[:rl["end"].get(str(a.seg),len(code))]    # the tables themselves are not code
+        for o,b in RELOCS.items():                         # a function passed by address
+            t=int.from_bytes(code[o:o+4],"big")-4
+            if b==("m68k_code1_base" if a.seg==1 else "g_seg_base") and 0<=t<len(code)-2 and code[t:t+2]==b"\x4e\x56": called.add(t)
+    SWITCH_TABLES.clear(); SWITCH_TABLES.update(switch_tables(code))
+    SYMBOLS.clear(); SYMBOLS.update(symbol_spans(code))
     # function starts = jump-table entries for this segment + every intra-segment
     # bsr/jsr call target (local subroutines that have no jump-table entry).
-    starts={e["offset"] for e in jt["entries"] if e["thunk"] and e["segment"]==a.seg}
+    starts={e["offset"] for e in jt["entries"] if e["thunk"] and e["segment"]==a.seg} | called
     branches=[]                                            # (from_addr, target) for bra/bcc/dbcc/jmp
-    for ins in md.disasm(code, 0):
+    for ins in sweep(code):
         if not ins.id: continue
         mn=ins.mnemonic.split(".")[0]; op=ins.op_str.strip()
         pcrel=re.fullmatch(r"(-?\$?[0-9a-fA-F]+)\(pc\)",op)
@@ -771,6 +913,7 @@ def main():
             bm=re.search(r"\$([0-9a-fA-F]+)\s*$", op)       # trailing bare-hex branch target
             if bm: branches.append((ins.address, int(bm.group(1),16)))
 
+    starts|={e for e in after_names(code) if e<len(code)}     # virtual methods have no other mark
     for tok in a.entry.split(","):
         if tok.strip(): starts.add(int(tok,0))
     # refine: any branch whose target lands in a *different* function than the
@@ -792,16 +935,18 @@ def main():
     # instruction after it decodes as garbage, which then runs as if it were the
     # program. Drop them.
     dropped=sorted(x for x in starts if x<len(code) and (x&1))
-    offs=sorted(x for x in starts if x<len(code) and not(x&1))
+    offs=sorted(x for x in starts if x<len(code) and not(x&1) and not in_table(x))
     # Second filter, same argument as the first: reject a start whose stream
     # decodes to addressing modes a 68000 does not have.
-    notcode=[x for x in offs if not_68000(code, x)]
+    named=after_names(code)|{e["offset"] for e in jt["entries"] if e["thunk"] and e["segment"]==a.seg}
+    notcode=[x for x in offs if x not in named and not_68000(code, x)]
     if notcode:
         offs=[x for x in offs if x not in set(notcode)]
     # Third filter: a start must sit on an instruction boundary of the decode
     # that reaches it. See confirm_starts -- a mid-instruction start silently
     # produces a function with a stray epilogue.
     trusted={e["offset"] for e in jt["entries"] if e["thunk"] and e["segment"]==a.seg}
+    trusted|=after_names(code)
     for tok in a.entry.split(","):
         if tok.strip(): trusted.add(int(tok,0))
     before=len(offs)
