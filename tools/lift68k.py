@@ -764,6 +764,9 @@ def main():
             t=btarget(op)
             if t is None and pcrel: t=int(pcrel.group(1).replace("$","0x"),0)&0xFFFFFFFF
             if t is not None and 0<=t<len(code): starts.add(t)
+        elif mn in ("pea","lea") and pcrel:                # a callback passed by address (CalcCMask's matchProc)
+            t=int(pcrel.group(1).replace("$","0x"),0)&0xFFFFFFFF
+            if 0<=t<len(code)-2 and not t&1 and code[t:t+2]==b"\x4e\x56": starts.add(t)   # only if it opens with link a6
         elif mn=="jmp" and pcrel:                          # tail-call jmp $x(pc)
             t=int(pcrel.group(1).replace("$","0x"),0)&0xFFFFFFFF
             if 0<=t<len(code): starts.add(t)
