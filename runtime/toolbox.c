@@ -180,6 +180,16 @@ typedef struct { int file; char type[6]; int id; const uint8_t *data; int len; u
                  const uint8_t *name; int namelen; } Res;
 static Res g_res[6000]; static int g_nres;
 static int g_curres = 1;                  /* 1 = the application's own fork */
+/* Resource files in the order they were opened, above the application. A
+ * lookup starts at the current file and works down through the older ones. */
+static int g_chain[128]; static int g_nchain;
+static int chain_pos(int refnum){ for(int i=0;i<g_nchain;i++) if(g_chain[i]==refnum) return i; return -1; }
+void res_opened(int refnum){ if(chain_pos(refnum)<0 && g_nchain<128) g_chain[g_nchain++]=refnum; }
+void res_closed(int refnum){
+    int i=chain_pos(refnum); if(i<0) return;
+    memmove(g_chain+i, g_chain+i+1, (size_t)(g_nchain-i-1)*sizeof *g_chain); g_nchain--;
+    if(g_curres==refnum) g_curres = g_nchain ? g_chain[g_nchain-1] : 1;
+}
 
 void res_add_file_named(int refnum, const char *type, int id,
                         const uint8_t *data, int len,
@@ -273,9 +283,7 @@ static uint32_t res_get(uint32_t typelong, int id){
      * ParamText that finally shows the text: this is ~8 frames closer to the
      * parser, where its cursor is still on the stack. */
     if(getenv("MRPARSE") && typelong==0x53545223u && id==1002) mr_text_probe("STR#1002");
-    for(int pass=0; pass<2; pass++){
-      int wantfile = pass==0 ? g_curres : 1;
-      if(pass==1 && g_curres==1) break;
+    for(int k=chain_pos(g_curres), wantfile=g_curres; wantfile; ){
       for(int i=0;i<g_nres;i++){
         if(g_res[i].file==wantfile && g_res[i].id==id && strcmp(g_res[i].type,want)==0){
             Res *r=&g_res[i];
@@ -292,6 +300,7 @@ static uint32_t res_get(uint32_t typelong, int id){
             return r->handle;
         }
       }
+      wantfile = wantfile==1 ? 0 : k>0 ? g_chain[--k] : 1;
     }
     /* A miss is the interesting case: a title that cannot find a resource it
      * requires usually quits rather than complains, so this is often the last
@@ -1552,7 +1561,7 @@ void m68k_trap(uint16_t raw){
      * eating two bytes of its caller's frame. ponytail: ResLoad is accepted
      * and ignored -- res_get always loads, which a caller cannot tell apart
      * unless it inspects the master pointer before calling LoadResource. */
-    case 0xA99A: /*CloseResFile*/ (void)pop16(); break;
+    case 0xA99A: /*CloseResFile*/ res_closed((int16_t)pop16()); break;
     case 0xA99B: /*SetResLoad*/  (void)pop16(); break;
     case 0xA992: /*DetachResource*/ case 0xA9A3: /*ReleaseResource*/ case 0xA9A4: /*LoadResource*/
         (void)pop32(); break;
