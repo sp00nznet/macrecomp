@@ -141,7 +141,8 @@ static void set_target_from_bitmap(uint32_t bm){
 /* ---- bump heap inside M.mem (NewPtr/NewHandle) ---- */
 static uint32_t heap_ptr = 0, heap_end = 0;
 static void heap_init(void){
-    heap_ptr = 0x00800000; heap_end = 0x01E00000;        /* 8..30 MB */
+    heap_ptr = 0x00800000;                               /* 8 MB .. top - 2 MB */
+    heap_end = M.memsize > 0x02000000u ? M.memsize - 0x200000u : 0x01E00000u;
     if(M.memsize < heap_end){                            /* smaller guest: top half */
         heap_ptr = M.memsize/2; heap_end = M.memsize;
     }

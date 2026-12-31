@@ -149,7 +149,10 @@ void m68k_entry_miss(uint32_t entry) {
 /* low-memory Ticks (0x16A): the system bumps it 60/sec; games busy-wait on it.
  * We advance it on every lifted call so timing loops make progress -- and, via
  * m68k_time_slice below, inside loops that make no calls at all. */
+/* Optional real clock: a host that sets this gets Ticks from it. */
+uint32_t (*mr_tick_source)(void);
 static void bump_ticks(void){
+    if(mr_tick_source){ uint32_t r=mr_tick_source(); M.mem[0x16A]=r>>24; M.mem[0x16B]=r>>16; M.mem[0x16C]=r>>8; M.mem[0x16D]=r; return; }
     uint32_t t=(M.mem[0x16A]<<24)|(M.mem[0x16B]<<16)|(M.mem[0x16C]<<8)|M.mem[0x16D];
     t++; M.mem[0x16A]=t>>24; M.mem[0x16B]=t>>16; M.mem[0x16C]=t>>8; M.mem[0x16D]=t;
 }
@@ -548,7 +551,9 @@ void m68k_jump(uint32_t addr) {
     if (g_brk != 0xFFFFFFFFu && g_brk && addr == g_brk)
         fprintf(stderr, "[brk %06x] via JUMP from %06x sp=%06x a3=%06x a4=%06x a6=%06x arg=%08x\n",
                 addr, g_last_call, SP, M.a[3], M.a[4], M.a[6], m68k_r32(SP));
-    fn(entry);
+    /* Must reuse this frame: a loop that crosses lifted functions comes through
+     * here every time round, and would otherwise run the host out of stack. */
+    __attribute__((musttail)) return fn(entry);
 }
 
 void m68k_unimplemented(const char *what, uint32_t addr) {
